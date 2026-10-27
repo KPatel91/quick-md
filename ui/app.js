@@ -13,6 +13,10 @@
     content: $("content"),
     empty: $("empty"),
     progress: $("progress"),
+    sectionBar: $("section-bar"),
+    sectionPill: $("section-pill"),
+    sectionLabel: $("section-label"),
+    outline: $("outline"),
   };
 
   const state = {
@@ -23,6 +27,8 @@
     collapsed: new Set(),// dir paths that are collapsed
     mermaidReady: null,  // Promise once mermaid.min.js is loaded
     sort: "name",        // "name" (A–Z) or "modified" (newest first)
+    docTitle: "",        // title of the open document
+    docWords: 0,         // prose word count, for the reading-time estimate
   };
 
   const prefs = {
@@ -157,6 +163,7 @@
 
   // ---------- folder ----------
   function setFolder(folder) {
+    saveScroll();
     state.root = folder.root;
     state.tree = folder.tree;
     state.collapsed = new Set(prefs.get("collapsed:" + state.root, []));
@@ -219,15 +226,22 @@
 
   // ---------- document ----------
   function showEmptyDoc(message) {
+    saveScroll();
     state.current = null;
+    state.docTitle = "";
+    state.docWords = 0;
     els.content.hidden = true;
     els.empty.hidden = false;
+    els.sectionBar.hidden = true;
+    closeOutline();
     els.empty.querySelector("p").textContent = message || "Open a folder of Markdown files to start reading.";
     highlightCurrent();
     scheduleProgress();
   }
 
   async function openDoc(path, { keepScroll = false, anchor = null, line = null, query = null } = {}) {
+    saveScroll();
+    pendingRestore = null;
     const scrollTop = els.reader.scrollTop;
     let doc;
     try {
@@ -242,8 +256,12 @@
     els.empty.hidden = true;
     els.content.hidden = false;
     els.content.innerHTML = doc.html;
-    win.setTitle(doc.title || basename(path)).catch(() => {});
+    state.docTitle = doc.title || basename(path);
+    state.docWords = doc.words || 0;
+    els.progress.title = state.docWords ? `${state.docWords.toLocaleString()} words` : "";
+    win.setTitle(state.docTitle).catch(() => {});
     highlightCurrent();
+    collectOutline();
     renderMermaid();
 
     if (line) {
@@ -252,8 +270,10 @@
       scrollToAnchor(anchor);
     } else if (keepScroll && !changed) {
       els.reader.scrollTop = scrollTop;
+    } else if (changed) {
+      restoreScroll(path); // resume where you left off, or start at the top
     } else {
-      els.reader.scrollTop = 0;
+      els.reader.scrollTop = scrollTop;
     }
     scheduleProgress();
   }
@@ -307,6 +327,124 @@
     if (state.current && els.content.querySelector("pre.mermaid")) {
       openDoc(state.current, { keepScroll: true });
     }
+  });
+
+  // ---------- section bar (current section + expandable outline) ----------
+  const SECTION_SCROLL_OFFSET = 100; // a heading is "current" once it passes this
+  const outline = { items: [], tops: [], measured: -1, current: -1 };
+  let outlineOpen = false;
+
+  function collectOutline() {
+    outline.items = [...els.content.querySelectorAll("h1, h2, h3, h4, h5, h6")].map((h) => ({
+      el: h, level: +h.tagName[1], text: h.textContent.trim(), id: h.id,
+    }));
+    outline.tops = [];
+    outline.measured = -1;
+    outline.current = -1;
+    closeOutline();
+    rebuildSectionBar();
+    updateOutline();
+  }
+
+  // Cache each heading's offset within the document. Re-done whenever the
+  // content height changes (images and diagrams loading shift everything).
+  function measureOutline() {
+    const base = els.reader.getBoundingClientRect().top;
+    outline.tops = outline.items.map(({ el }) =>
+      el.getBoundingClientRect().top - base + els.reader.scrollTop);
+    outline.measured = els.content.scrollHeight;
+  }
+
+  function updateOutline() {
+    if (!state.current || !outline.items.length) { rebuildSectionBar(); return; }
+    if (els.content.scrollHeight !== outline.measured) measureOutline();
+    const top = els.reader.scrollTop + SECTION_SCROLL_OFFSET;
+    let current = -1;
+    for (let i = 0; i < outline.tops.length; i++) {
+      if (outline.tops[i] <= top) current = i; else break;
+    }
+    if (current !== outline.current) {
+      outline.current = current;
+      rebuildSectionBar();
+      if (outlineOpen) markOutlineRows();
+    }
+  }
+
+  // The pill shows the chain of open headings down to the one in view (or the
+  // document title before the first heading scrolls past).
+  function rebuildSectionBar() {
+    if (!state.current || !outline.items.length) { els.sectionBar.hidden = true; return; }
+    els.sectionBar.hidden = false;
+    const parts = [];
+    if (outline.current === -1) {
+      parts.push(state.docTitle || basename(state.current));
+    } else {
+      const stack = [];
+      for (let i = 0; i <= outline.current; i++) {
+        const h = outline.items[i];
+        while (stack.length && stack[stack.length - 1].level >= h.level) stack.pop();
+        stack.push(h);
+      }
+      stack.forEach((h) => parts.push(h.text));
+    }
+    const joined = parts.join("\u203a");
+    if (joined === els.sectionLabel.dataset.joined) return;
+    els.sectionLabel.dataset.joined = joined;
+    const seg = (cls, text) => {
+      const s = document.createElement("span");
+      s.className = cls;
+      s.textContent = text;
+      return s;
+    };
+    els.sectionLabel.replaceChildren(...parts.flatMap((text, i) =>
+      i ? [seg("sb-sep", "›"), seg("sb-seg", text)] : [seg("sb-seg", text)]));
+    els.sectionPill.title = parts.join(" › ");
+  }
+
+  function toggleOutline(open) {
+    const want = open === undefined ? !outlineOpen : !!open;
+    if (want && !outline.items.length) return;
+    outlineOpen = want;
+    els.outline.hidden = !outlineOpen;
+    els.sectionPill.classList.toggle("open", outlineOpen);
+    if (outlineOpen) renderOutlineRows();
+  }
+
+  function closeOutline() {
+    toggleOutline(false);
+  }
+
+  function markOutlineRows() {
+    els.outline.querySelectorAll(".o-row").forEach((row, i) =>
+      row.classList.toggle("active", i === outline.current));
+  }
+
+  function renderOutlineRows() {
+    els.outline.replaceChildren();
+    outline.items.forEach((h, i) => {
+      const row = document.createElement("div");
+      row.className = "o-row" + (i === outline.current ? " active" : "");
+      row.style.paddingLeft = 12 + (h.level - 1) * 13 + "px";
+      row.textContent = h.text;
+      row.title = h.text;
+      row.addEventListener("click", () => {
+        closeOutline();
+        jumpToHeading(h.el);
+      });
+      els.outline.appendChild(row);
+    });
+    els.outline.querySelector(".o-row.active")?.scrollIntoView({ block: "nearest" });
+  }
+
+  function jumpToHeading(el) {
+    const top = el.getBoundingClientRect().top
+      - els.reader.getBoundingClientRect().top + els.reader.scrollTop - 64;
+    els.reader.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+  }
+
+  els.sectionPill.addEventListener("click", () => toggleOutline());
+  document.addEventListener("mousedown", (e) => {
+    if (outlineOpen && !els.sectionBar.contains(e.target)) closeOutline();
   });
 
   // ---------- links ----------
@@ -480,6 +618,17 @@
       box.innerHTML = `<div class="sr-empty">No matches for “${escapeHtml(q)}”</div>`;
       return;
     }
+    // A summary line first: how many matches, across how many files.
+    // (SEARCH_HIT_CAP mirrors MAX_HITS in Rust: at the cap the report says "+".)
+    const SEARCH_HIT_CAP = 400;
+    const files = new Set();
+    for (const hit of search.hits) files.add(hit.path);
+    const summary = document.createElement("div");
+    summary.className = "sr-summary";
+    const n = search.hits.length;
+    summary.textContent =
+      `${n >= SEARCH_HIT_CAP ? "400+" : n} match${n === 1 ? "" : "es"} in ${files.size} file${files.size === 1 ? "" : "s"}`;
+    box.appendChild(summary);
     let lastFile = null;
     search.hits.forEach((hit, i) => {
       if (hit.path !== lastFile) {
@@ -527,11 +676,15 @@
   let progressRaf = 0;
   function updateProgress() {
     progressRaf = 0;
+    applyPendingRestore();
+    updateOutline();
     const r = els.reader;
     const scrollable = r.scrollHeight - r.clientHeight;
     if (!state.current || scrollable < 40) { els.progress.hidden = true; return; }
-    const pct = Math.round((r.scrollTop / scrollable) * 100);
-    els.progress.textContent = Math.min(100, Math.max(0, pct)) + "%";
+    const pct = Math.min(100, Math.max(0, Math.round((r.scrollTop / scrollable) * 100)));
+    // Reading time left at about 220 words a minute; hidden under a minute.
+    const minutes = Math.round((state.docWords * (1 - pct / 100)) / 220);
+    els.progress.textContent = (pct < 100 && minutes >= 1 ? `${minutes} min · ` : "") + pct + "%";
     els.progress.hidden = false;
   }
   function scheduleProgress() {
@@ -540,6 +693,71 @@
   els.reader.addEventListener("scroll", scheduleProgress, { passive: true });
   window.addEventListener("resize", scheduleProgress);
   new ResizeObserver(scheduleProgress).observe(els.content);
+
+  // ---------- resume-reading scroll memory ----------
+  const SCROLL_SAVE_MAX_ENTRIES = 80;  // per folder
+  const SCROLL_SAVE_DELAY = 500;       // ms after the last scroll event
+  const SCROLL_RESTORE_WINDOW = 3000;  // ms to keep applying a remembered offset
+  let scrollSaveTimer = 0;
+  let pendingRestore = null; // { path, top, until } while a remembered offset is being applied
+
+  function rememberedScroll(path) {
+    return Number(prefs.get("scroll:" + state.root, {})[path]) || 0;
+  }
+
+  function rememberScroll(path, top) {
+    const map = prefs.get("scroll:" + state.root, {});
+    delete map[path]; // re-insert so the key moves to the end of the map
+    if (top > 0) map[path] = Math.round(top);
+    const excess = Object.keys(map).length - SCROLL_SAVE_MAX_ENTRIES;
+    if (excess > 0) {
+      for (const key of Object.keys(map).slice(0, excess)) delete map[key];
+    }
+    prefs.set("scroll:" + state.root, map);
+  }
+
+  // Persist the open document's offset. Called when leaving a document or the
+  // window, and shortly after scrolling stops. Skipped while a restore is still
+  // in flight: the offset may be clamped by content that has not laid out yet,
+  // and saving it would lose the reader's place.
+  function saveScroll() {
+    clearTimeout(scrollSaveTimer);
+    scrollSaveTimer = 0;
+    if (!state.current || !state.root || pendingRestore) return;
+    rememberScroll(state.current, els.reader.scrollTop);
+  }
+  function scheduleSaveScroll() {
+    if (!scrollSaveTimer) scrollSaveTimer = setTimeout(saveScroll, SCROLL_SAVE_DELAY);
+  }
+  els.reader.addEventListener("scroll", scheduleSaveScroll, { passive: true });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) saveScroll(); });
+  window.addEventListener("pagehide", saveScroll);
+
+  // Scroll to a document's remembered offset. Images and diagrams arrive after
+  // the first layout, so the offset is re-applied as the content grows (from
+  // updateProgress, via the ResizeObserver) until it fits or the window ends.
+  function restoreScroll(path) {
+    const top = rememberedScroll(path);
+    pendingRestore = top > 0 ? { path, top, until: performance.now() + SCROLL_RESTORE_WINDOW } : null;
+    els.reader.scrollTop = top;
+    applyPendingRestore();
+  }
+  function applyPendingRestore() {
+    if (!pendingRestore) return;
+    if (pendingRestore.path !== state.current || performance.now() > pendingRestore.until) {
+      pendingRestore = null;
+      return;
+    }
+    // Only retry when the content has grown; plain scroll events must not
+    // fight the reader's own scrolling.
+    const height = els.content.scrollHeight;
+    if (height === pendingRestore.height) return;
+    pendingRestore.height = height;
+    els.reader.scrollTop = pendingRestore.top;
+    if (els.reader.scrollTop >= pendingRestore.top - 1) pendingRestore = null; // it fit
+  }
+  // The reader taking over cancels a pending restore.
+  els.reader.addEventListener("wheel", () => { pendingRestore = null; }, { passive: true });
 
   // ---------- sidebar resize ----------
   const SIDEBAR_DEFAULT = 260, SIDEBAR_MIN = 180, SIDEBAR_MAX = 560;
@@ -575,7 +793,11 @@
   window.addEventListener("keydown", (e) => {
     const mod = e.metaKey;
     if (mod && e.key.toLowerCase() === "f") { e.preventDefault(); openSearch(); }
-    else if (e.key === "Escape" && search.el.hidden) { clearHighlights(); }
+    else if (e.key === "Escape") {
+      if (outlineOpen) { closeOutline(); }
+      else if (search.el.hidden) { clearHighlights(); }
+    }
+    else if (mod && e.shiftKey && e.key.toLowerCase() === "o") { e.preventDefault(); toggleOutline(); }
     else if (mod && e.key.toLowerCase() === "o") { e.preventDefault(); pickFolder(); }
     else if (mod && e.shiftKey && e.key.toLowerCase() === "l") { e.preventDefault(); setSidebar(els.body.classList.contains("sidebar-hidden")); }
     else if (mod && (e.key === "=" || e.key === "+")) { e.preventDefault(); setZoom(getZoom() + 0.1); }
@@ -596,14 +818,47 @@
   $("empty-open").addEventListener("click", pickFolder);
 
   // ---------- file watcher ----------
+  let recovering = false;
+
+  // The open document vanished from the tree. If it was renamed or moved, Rust
+  // can find it again by content; otherwise show the empty doc.
+  async function recoverMissingDoc() {
+    if (!state.current || recovering) return;
+    recovering = true;
+    const oldPath = state.current;
+    try {
+      const moved = await invoke("find_renamed", { path: oldPath });
+      if (!moved) { showEmptyDoc("This file was removed."); return; }
+      // The reader is still showing the document, so carry its live offset
+      // over to the new name.
+      const top = els.reader.scrollTop;
+      if (top > 0) rememberScroll(moved, top);
+      toast(dirname(moved) === dirname(oldPath)
+        ? `Renamed to ${basename(moved)}`
+        : `Moved to ${basename(moved)}`);
+      await openDoc(moved);
+      rememberScroll(oldPath, 0);
+    } catch (e) {
+      toast(String(e));
+      showEmptyDoc("This file was removed.");
+    } finally {
+      recovering = false;
+    }
+  }
+
   event.listen("fs-changed", ({ payload }) => {
     const paths = payload?.paths || [];
     const touchesCurrent = state.current && paths.includes(state.current);
-    if (touchesCurrent) openDoc(state.current, { keepScroll: true });
     // Any structural change (new/removed files or dirs) warrants a tree refresh.
     const structural = paths.some((p) => p !== state.current);
-    if (structural || touchesCurrent) refreshTree().then(() => {
-      if (state.current && !state.files.includes(state.current)) showEmptyDoc("This file was removed.");
+    if (!structural && !touchesCurrent) return;
+    // Refresh the tree first: a rename reports the old path too, and reloading
+    // that would only fail. Reload the open document if it is still there,
+    // otherwise find out where it went.
+    refreshTree().then(() => {
+      if (!state.current) return;
+      if (!state.files.includes(state.current)) recoverMissingDoc();
+      else if (touchesCurrent) openDoc(state.current, { keepScroll: true });
     });
   });
 
@@ -622,7 +877,9 @@
     try {
       const folder = await invoke("open_folder", { path: isMarkdown(p) ? dirname(p) : p });
       setFolder(folder);
-      if (isMarkdown(p)) await openDoc(p); else await openInitialDoc();
+      // Rust canonicalised the root, so address the file under it: the tree,
+      // read_doc and rename recovery all use that form of the path.
+      if (isMarkdown(p)) await openDoc(folder.root + "/" + basename(p)); else await openInitialDoc();
     } catch (e) { toast(String(e)); }
   });
 

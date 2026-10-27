@@ -5,13 +5,16 @@ A fast, minimalist Markdown reader for macOS. Point it at a folder and read.
 - **Tiny and quick.** Rust backend, the system WebKit for rendering, no bundled browser. The app is a few megabytes and opens instantly.
 - **Reads, doesn't edit.** No toolbar, no modes. Just your notes, typeset.
 - **Folder-aware.** A collapsible sidebar lists every `.md` file in the folder tree. Files update live when they change on disk.
+- **Rename-aware.** Rename or move the file you're reading and the app follows it to its new name and location.
 - **Open Recent.** File → Open Recent remembers your last ten folders.
 - **Sortable sidebar.** Toggle the sidebar between name order and newest-modified first. Folders always stay on top.
-- **Folder search.** ⌘F searches every file in the folder. Pick a hit and it opens the file at that exact line with the match highlighted.
+- **Folder search.** ⌘F searches every file in the folder. The results open with a count of matches and files; pick a hit and it opens the file at that exact line with the match highlighted. The folder listing is cached until something on disk changes, so repeat searches stay fast.
+- **Section bar.** A small bar at the top of the reading column shows where you are: the chain of open headings down to the section currently in view. Click it to expand the document's full outline and jump to any section; ⌘⇧O does the same from the keyboard. Esc or a click elsewhere closes it.
+- **Picks up where you left off.** Each document's scroll position is remembered per folder, so reopening lands you mid-read, not at the top.
 - **GitHub-flavoured Markdown.** Tables, task lists, footnotes, strikethrough, alerts, autolinks, front matter.
 - **Code and diagrams.** Syntax highlighting is done in Rust at render time. Mermaid diagrams render in place.
 - **Light and dark.** Follows the system appearance.
-- **Reading progress.** A small percentage in the corner shows how far through the document you are.
+- **Reading progress.** A small pill in the corner shows how far through the document you are, plus an estimate of the minutes left (prose words at about 220 a minute; hover the pill for the exact word count).
 
 ## Build and run
 
@@ -39,11 +42,12 @@ No Apple developer account is needed to build and run it on your own Mac. If you
 |---|---|
 | Open folder | ⌘ O (or File → Open Recent) |
 | Search the whole folder | ⌘ F |
+| Open the document outline | ⌘ ⇧ O |
 | Toggle sidebar | ⌘ ⇧ L |
 | Next / previous file | ⌥ ↓ / ⌥ ↑ |
 | Zoom in / out / reset | ⌘ + / ⌘ − / ⌘ 0 |
 | Reload | ⌘ R |
-| Clear search highlights | Esc |
+| Clear search highlights, close the outline | Esc |
 
 Drag the sidebar's right edge to resize it; double-click the edge to reset. You can also drop a folder or a `.md` file onto the window, or launch it from the terminal:
 
@@ -57,7 +61,8 @@ The last folder you opened reopens on launch.
 
 ```
 ui/            static HTML, CSS and JS (no framework, no bundler)
-src-tauri/     Rust: folder walking, Markdown rendering, file watching
+src-tauri/     Rust: folder walking, Markdown rendering, file watching,
+               folder search and rename recovery
 sample/        fixtures that exercise every supported feature
 ```
 

@@ -151,6 +151,72 @@ pub fn first_h1(markdown: &str) -> Option<String> {
     })
 }
 
+/// Approximate prose word count, for reading-time estimates. Front matter and
+/// code (fenced or indented) don't read like prose, so they are excluded.
+///
+/// Telling indented code blocks apart from list-item continuation lines is
+/// ambiguous in a line scan; lines indented four or more spaces are treated as
+/// code unless they start with a list marker, which matches the common cases.
+pub fn count_words(markdown: &str) -> usize {
+    let mut words = 0usize;
+    let mut in_front = false; // inside leading `---` front matter
+    let mut fence: Option<(char, usize)> = None; // (marker char, marker length)
+
+    for (i, raw) in markdown.lines().enumerate() {
+        let line = raw.trim_end();
+        if i == 0 && line.trim() == "---" {
+            in_front = true;
+            continue;
+        }
+        if in_front {
+            if line.trim() == "---" || line.trim() == "..." {
+                in_front = false;
+            }
+            continue;
+        }
+
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            let marker = trimmed.chars().next().unwrap_or('`');
+            let len = trimmed.chars().take_while(|&c| c == marker).count();
+            match fence {
+                Some((fc, fl)) if marker == fc && len >= fl => fence = None,
+                None => fence = Some((marker, len)),
+                _ => {}
+            }
+            continue;
+        }
+        if fence.is_some() {
+            continue;
+        }
+        if is_thematic_break(line) {
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+        if indent >= 4 {
+            let marker_char = trimmed.chars().next();
+            let is_list_item = matches!(marker_char, Some('-' | '*' | '+'))
+                || marker_char.is_some_and(|c| c.is_ascii_digit());
+            if !is_list_item {
+                continue; // indented code block
+            }
+        }
+        words += line.split_whitespace().count();
+    }
+    words
+}
+
+/// A line that is only a horizontal rule (`---`, `***`, `_ _ _`) reads as nothing.
+fn is_thematic_break(line: &str) -> bool {
+    let t = line.trim();
+    let Some(c) = t.chars().next() else { return false };
+    if !matches!(c, '-' | '*' | '_') {
+        return false;
+    }
+    let marks = t.chars().filter(|&ch| ch == c).count();
+    marks >= 3 && t.chars().all(|ch| ch == c || ch == ' ' || ch == '\t')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,5 +255,18 @@ mod tests {
     fn extracts_first_h1() {
         assert_eq!(first_h1("intro\n\n# Title #\n## sub"), Some("Title".into()));
         assert_eq!(first_h1("## only h2"), None);
+    }
+
+    #[test]
+    fn counts_prose_but_not_code_or_front_matter() {
+        let src = "---\ntitle: Note\n---\n\nSix prose words live here.\n\n\
+```rust\nfn ignored() {}\n```\n\nText after the fence.\n\n\
+````\ninner ``` fence stays ignored\n````\n\n    // code line not counted\n    more code\n\nFour* prose words here.";
+        assert_eq!(count_words(src), 13);
+        assert_eq!(count_words("one two three"), 3);
+        // A `---` thematic break after ordinary prose counts as nothing, but
+        // other repeated characters are still words.
+        assert_eq!(count_words("a\n\n---\nb"), 2);
+        assert_eq!(count_words("wait\n\n...\n\n!!!\n\n* * *"), 3);
     }
 }

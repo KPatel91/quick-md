@@ -3,7 +3,7 @@ use serde::Serialize;
 use std::sync::atomic::Ordering;
 use tauri::Emitter;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager, State};
 
 #[derive(Serialize, Clone)]
@@ -26,6 +26,31 @@ pub struct Hit {
 pub struct Doc {
     pub html: String,
     pub title: String,
+    /// Prose word count, for the reading-time estimate.
+    pub words: usize,
+}
+
+/// Identity of the document that was read most recently, kept so a file that
+/// disappears (rename/move) can be found again under its new name.
+#[derive(Clone)]
+pub struct DocMeta {
+    pub path: PathBuf,
+    /// Device and inode: a rename or move within a volume keeps both.
+    pub dev: u64,
+    pub ino: u64,
+    /// Size and content hash, to confirm a candidate is really the same file.
+    pub size: u64,
+    pub hash: u64,
+}
+
+/// FNV-1a over the document's bytes, stable across processes.
+pub fn content_hash(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
 }
 
 /// Set `path` as the active root: scope the asset protocol to it, start
@@ -46,6 +71,7 @@ fn activate(app: &AppHandle, state: &AppState, path: PathBuf) -> Result<Folder, 
     menu::refresh(app);
 
     let tree = tree::build(&root);
+    *state.tree_cache.lock().unwrap() = Some(tree.clone());
     Ok(Folder { root, tree, open_file: None })
 }
 
@@ -116,8 +142,7 @@ pub fn open_folder(app: AppHandle, state: State<'_, AppState>, path: PathBuf) ->
 
 #[tauri::command]
 pub fn get_tree(state: State<'_, AppState>) -> Result<Vec<tree::Node>, String> {
-    let root = state.root.lock().unwrap().clone().ok_or("no folder open")?;
-    Ok(tree::build(&root))
+    cached_tree(&state)
 }
 
 #[tauri::command]
@@ -128,24 +153,49 @@ pub fn read_doc(state: State<'_, AppState>, path: PathBuf) -> Result<Doc, String
         return Err("path is outside the open folder".into());
     }
     let source = fs::read_to_string(&abs).map_err(|e| e.to_string())?;
+
+    // Remember the file's identity so it can be found again if it is renamed
+    // or moved (see `find_renamed`).
+    if let Ok(meta) = fs::metadata(&abs) {
+        *state.doc_meta.lock().unwrap() = Some(doc_meta(&abs, &meta, &source));
+    }
+
     let dir = abs.parent().unwrap_or(&root);
     let title = render::first_h1(&source)
         .or_else(|| abs.file_stem().map(|s| s.to_string_lossy().into_owned()))
         .unwrap_or_default();
-    Ok(Doc { html: render::to_html(&source, dir), title })
+    Ok(Doc { html: render::to_html(&source, dir), title, words: render::count_words(&source) })
 }
 
 const MAX_HITS: usize = 400;
 const MAX_HITS_PER_FILE: usize = 40;
 const SNIPPET_LEN: usize = 160;
 
-fn flatten(nodes: &[tree::Node], out: &mut Vec<PathBuf>) {
-    for n in nodes {
-        match n {
-            tree::Node::Dir { children, .. } => flatten(children, out),
-            tree::Node::File { path, .. } => out.push(path.clone()),
-        }
+fn doc_meta(path: &Path, meta: &fs::Metadata, source: &str) -> DocMeta {
+    use std::os::unix::fs::MetadataExt;
+    DocMeta {
+        path: path.to_path_buf(),
+        dev: meta.dev(),
+        ino: meta.ino(),
+        size: meta.len(),
+        hash: content_hash(source),
     }
+}
+
+/// The open folder's tree, walked once and reused until the watcher reports a
+/// change (which clears it).
+fn cached_tree(state: &AppState) -> Result<Vec<tree::Node>, String> {
+    let root = state.root.lock().unwrap().clone().ok_or("no folder open")?;
+    let mut guard = state.tree_cache.lock().unwrap();
+    let tree = guard.get_or_insert_with(|| tree::build(&root));
+    Ok(tree.clone())
+}
+
+/// Every Markdown file in the open folder, in tree order.
+fn cached_files(state: &AppState) -> Result<Vec<PathBuf>, String> {
+    let mut files = Vec::new();
+    tree::flatten_files(&cached_tree(state)?, &mut files);
+    Ok(files)
 }
 
 /// Case-insensitive substring search across every Markdown file in the open
@@ -157,9 +207,7 @@ pub async fn search(state: State<'_, AppState>, query: String) -> Result<Vec<Hit
     if needle.is_empty() {
         return Ok(Vec::new());
     }
-    let root = state.root.lock().unwrap().clone().ok_or("no folder open")?;
-    let mut files = Vec::new();
-    flatten(&tree::build(&root), &mut files);
+    let files = cached_files(&state)?;
 
     let mut hits = Vec::new();
     'files: for path in files {
@@ -202,6 +250,60 @@ fn snippet(line: &str, byte_pos: usize, needle_len: usize) -> String {
     out
 }
 
+/// Find where a vanished document went, if it was renamed or moved: the file
+/// in the tree with the same device and inode as the one last read. A rename
+/// or move within a volume keeps the inode, so this is exact and costs one
+/// metadata call per file; a deleted file is never confused with a copy of it.
+///
+/// Inode numbers can be reused after a delete, so a match is confirmed against
+/// size and content. Hard links give one inode several paths; that is
+/// inconclusive, so nothing is reported.
+fn find_successor(expected: &DocMeta, files: &[PathBuf]) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let mut found: Option<PathBuf> = None;
+    for file in files {
+        if *file == expected.path {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(file) else { continue };
+        if meta.dev() != expected.dev || meta.ino() != expected.ino || meta.len() != expected.size {
+            continue;
+        }
+        let Ok(source) = fs::read_to_string(file) else { continue };
+        if content_hash(&source) != expected.hash {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(file.clone());
+    }
+    found
+}
+
+/// Ask where the open document went after it vanished from the tree. Returns
+/// the new path when a confident match exists.
+#[tauri::command]
+pub async fn find_renamed(
+    state: State<'_, AppState>,
+    path: PathBuf,
+) -> Result<Option<PathBuf>, String> {
+    // Still there? Then this wasn't a rename after all.
+    if fs::metadata(&path).map(|m| m.is_file()).unwrap_or(false) {
+        return Ok(None);
+    }
+    let expected = state
+        .doc_meta
+        .lock()
+        .unwrap()
+        .clone()
+        .filter(|meta| meta.path == path);
+    match expected {
+        Some(meta) => Ok(find_successor(&meta, &cached_files(&state)?)),
+        None => Ok(None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,5 +314,77 @@ mod tests {
         let v = serde_json::to_value(&folder).unwrap();
         assert_eq!(v["openFile"], "/r/a.md");
         assert!(v.get("open_file").is_none());
+    }
+
+    #[test]
+    fn finds_renamed_and_moved_files_by_identity() {
+        let dir = tmp_dir("rename-ok");
+        write(dir.join("notes.md"), "The original content.\n").unwrap();
+        let meta = meta_of(&dir.join("notes.md"));
+
+        // A move keeps the inode, so the file is found under any name anywhere.
+        create_dir_all(dir.join("a b c")).unwrap();
+        let moved = dir.join("a b c/anywhere.md");
+        fs::rename(dir.join("notes.md"), &moved).unwrap();
+        assert_eq!(find_successor(&meta, &[moved.clone()]), Some(moved.clone()));
+
+        // Renaming in place works the same way, with the name unknown to us.
+        let meta = meta_of(&moved);
+        let renamed = dir.join("better-name.md");
+        fs::rename(&moved, &renamed).unwrap();
+        assert_eq!(find_successor(&meta, &[renamed.clone()]), Some(renamed));
+    }
+
+    #[test]
+    fn deleted_copies_and_edited_or_linked_files_have_no_successor() {
+        let dir = tmp_dir("rename-none");
+        let twin = "twin content\n";
+        write(dir.join("a.md"), twin).unwrap();
+        let meta = meta_of(&dir.join("a.md"));
+
+        // A byte-identical copy elsewhere is a different file: deleting the
+        // open one must not "follow" it to the copy.
+        let copy = dir.join("copy.md");
+        write(&copy, twin).unwrap();
+        fs::remove_file(dir.join("a.md")).unwrap();
+        assert_eq!(find_successor(&meta, &[copy.clone()]), None);
+
+        // Same inode but changed content (a reused inode, or an edit in the
+        // rename window) is not trusted.
+        write(dir.join("a.md"), twin).unwrap();
+        let meta = meta_of(&dir.join("a.md"));
+        let renamed = dir.join("b.md");
+        fs::rename(dir.join("a.md"), &renamed).unwrap();
+        write(&renamed, "twin content!\n").unwrap();
+        assert_eq!(find_successor(&meta, &[renamed.clone()]), None);
+
+        // Hard links: one inode, two surviving paths, so the answer is a guess.
+        write(dir.join("a.md"), twin).unwrap();
+        let meta = meta_of(&dir.join("a.md"));
+        let l1 = dir.join("link1.md");
+        let l2 = dir.join("link2.md");
+        fs::hard_link(dir.join("a.md"), &l1).unwrap();
+        fs::hard_link(dir.join("a.md"), &l2).unwrap();
+        fs::remove_file(dir.join("a.md")).unwrap();
+        assert_eq!(find_successor(&meta, &[l1.clone(), l2.clone()]), None);
+        // ...but a single surviving link is unambiguous.
+        fs::remove_file(&l2).unwrap();
+        assert_eq!(find_successor(&meta, &[l1.clone()]), Some(l1));
+    }
+
+    // ---- fixtures ----------------------------------------------------------
+    use std::fs::{create_dir_all, write};
+
+    fn tmp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("quickmd-{}-{}", tag, std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn meta_of(path: &PathBuf) -> DocMeta {
+        let meta = fs::metadata(path).unwrap();
+        let source = fs::read_to_string(path).unwrap();
+        doc_meta(path, &meta, &source)
     }
 }

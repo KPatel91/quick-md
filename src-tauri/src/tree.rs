@@ -49,6 +49,7 @@ pub fn is_markdown(path: &Path) -> bool {
     )
 }
 
+/// Modification time in ms since the epoch; 0 when unknown or pre-1970.
 fn mtime_ms(meta: &fs::Metadata) -> u64 {
     meta.modified()
         .ok()
@@ -112,6 +113,17 @@ fn build_dir(dir: &Path, depth: usize) -> Vec<Node> {
             .then_with(|| a.name().to_lowercase().cmp(&b.name().to_lowercase()))
     });
     nodes
+}
+
+/// Flatten the tree into a list of file paths in tree order (folders first,
+/// case-insensitive alphabetical within each level).
+pub fn flatten_files(nodes: &[Node], out: &mut Vec<PathBuf>) {
+    for n in nodes {
+        match n {
+            Node::Dir { children, .. } => flatten_files(children, out),
+            Node::File { path, .. } => out.push(path.clone()),
+        }
+    }
 }
 
 #[cfg(test)]

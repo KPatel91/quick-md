@@ -20,6 +20,12 @@ pub struct AppState {
     pub ready: AtomicBool,
     /// A folder opened by the OS before the front-end was ready.
     pub launch: Mutex<Option<commands::Folder>>,
+    /// Identity of the most recently read document, so a file that disappears
+    /// can be found again under its new name (see `find_renamed`).
+    pub doc_meta: Mutex<Option<commands::DocMeta>>,
+    /// The open folder's tree as last walked, shared by the sidebar, search
+    /// and rename recovery; cleared by the watcher when the folder changes.
+    pub tree_cache: Mutex<Option<Vec<tree::Node>>>,
 }
 
 pub fn run() {
@@ -68,6 +74,7 @@ pub fn run() {
             commands::get_tree,
             commands::read_doc,
             commands::search,
+            commands::find_renamed,
         ])
         .build(tauri::generate_context!())
         .expect("error while building quick-md")
