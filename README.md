@@ -7,6 +7,7 @@ A fast, minimalist Markdown reader for macOS. Point it at a folder and read.
 - **Folder-aware.** A collapsible sidebar lists every `.md` file in the folder tree. Files update live when they change on disk.
 - **Rename-aware.** Rename or move the file you're reading and the app follows it to its new name and location.
 - **Open Recent.** File → Open Recent remembers your last ten folders.
+- **Right-click in the sidebar** to reveal any file or folder in Finder.
 - **Sortable sidebar.** Toggle the sidebar between name order and newest-modified first. Folders always stay on top.
 - **Folder search.** ⌘F searches every file in the folder. The results open with a count of matches and files; pick a hit and it opens the file at that exact line with the match highlighted. The folder listing is cached until something on disk changes, so repeat searches stay fast.
 - **Section bar.** A small bar at the top of the reading column shows where you are: the chain of open headings down to the section currently in view. Click it to expand the document's full outline and jump to any section; ⌘⇧O does the same from the keyboard. Esc or a click elsewhere closes it.

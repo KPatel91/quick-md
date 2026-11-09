@@ -216,6 +216,7 @@ body.sidebar-hidden .tb-actions { left: 84px; }
 }
 .row:hover { background: var(--btn-hover); }
 .row.selected { background: var(--selection); font-weight: 500; }
+.row.ctx { background: var(--btn-hover); }
 .row .label { overflow: hidden; text-overflow: ellipsis; }
 .row.dir { color: var(--sidebar-muted); }
 .row.dir .label { font-weight: 500; }
@@ -680,3 +681,32 @@ body:not(.sidebar-hidden) #section-bar { left: calc(var(--sidebar-w) + 24px); }
   color: var(--fg-muted);
 }
 .sr-empty, .sr-status { padding: 14px 12px; color: var(--fg-muted); font-size: 13px; }
+
+/* ---------- Sidebar context menu ---------- */
+#ctx {
+  position: fixed;
+  z-index: 50;
+  min-width: 190px;
+  padding: 4px;
+  background: var(--bg);
+  border: 1px solid var(--sidebar-border);
+  border-radius: 8px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.22);
+  font-size: 13px;
+  user-select: none;
+}
+#ctx[hidden] { display: none; }
+#ctx button {
+  display: block;
+  width: 100%;
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  padding: 5px 10px;
+  border-radius: 5px;
+  cursor: default;
+}
+#ctx button:hover { background: var(--primary); color: var(--primary-fg); }

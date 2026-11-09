@@ -482,6 +482,43 @@
     prefs.set("sidebar", visible);
   }
 
+  // ---------- sidebar context menu ----------
+  const ctx = { el: $("ctx"), path: null, row: null };
+
+  function closeContextMenu() {
+    ctx.el.hidden = true;
+    ctx.row?.classList.remove("ctx");
+    ctx.row = null;
+    ctx.path = null;
+  }
+
+  els.tree.addEventListener("contextmenu", (e) => {
+    const row = e.target.closest(".row");
+    if (!row) return;
+    e.preventDefault();
+    closeContextMenu();
+    ctx.row = row;
+    ctx.path = row.dataset.path;
+    row.classList.add("ctx");
+    ctx.el.hidden = false;
+    const { offsetWidth: w, offsetHeight: h } = ctx.el;
+    ctx.el.style.left = Math.max(4, Math.min(e.clientX, window.innerWidth - w - 4)) + "px";
+    ctx.el.style.top = Math.max(4, Math.min(e.clientY, window.innerHeight - h - 4)) + "px";
+  });
+
+  $("ctx-reveal").addEventListener("click", async () => {
+    const path = ctx.path;
+    closeContextMenu();
+    if (!path) return;
+    try { await opener.revealItemInDir(path); }
+    catch (err) { toast(String(err)); }
+  });
+
+  window.addEventListener("mousedown", (e) => { if (!ctx.el.hidden && !ctx.el.contains(e.target)) closeContextMenu(); }, true);
+  window.addEventListener("blur", closeContextMenu);
+  els.tree.addEventListener("scroll", closeContextMenu, { passive: true });
+  window.addEventListener("keydown", (e) => { if (e.key === "Escape" && !ctx.el.hidden) { e.stopPropagation(); closeContextMenu(); } }, true);
+
   // ---------- search highlights ----------
   function clearHighlights() {
     for (const m of els.content.querySelectorAll("mark.hit")) {
