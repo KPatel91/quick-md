@@ -124,6 +124,7 @@ body {
 }
 .tb-btn:hover { background: var(--btn-hover); color: var(--fg); }
 .tb-btn:active { opacity: 0.6; }
+.tb-btn:disabled { opacity: 0.3; pointer-events: none; }
 
 /* ---------- Sidebar ---------- */
 #sidebar {

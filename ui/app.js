@@ -31,6 +31,10 @@
     docWords: 0,         // prose word count, for the reading-time estimate
   };
 
+  // Back/forward history of opened documents (per folder). Scroll position is
+  // not stored here: the resume-reading memory restores it when a doc reopens.
+  const nav = { stack: [], index: -1 };
+
   const prefs = {
     get(key, fallback) {
       try { const v = localStorage.getItem(key); return v === null ? fallback : JSON.parse(v); }
@@ -164,6 +168,7 @@
   // ---------- folder ----------
   function setFolder(folder) {
     saveScroll();
+    if (state.root !== folder.root) { nav.stack = []; nav.index = -1; updateNavButtons(); }
     state.root = folder.root;
     state.tree = folder.tree;
     state.collapsed = new Set(prefs.get("collapsed:" + state.root, []));
@@ -239,7 +244,9 @@
     scheduleProgress();
   }
 
-  async function openDoc(path, { keepScroll = false, anchor = null, line = null, query = null } = {}) {
+  // Returns true if the document was opened. `history: false` is used by
+  // back/forward, which move through the history instead of adding to it.
+  async function openDoc(path, { keepScroll = false, anchor = null, line = null, query = null, history = true } = {}) {
     saveScroll();
     pendingRestore = null;
     const scrollTop = els.reader.scrollTop;
@@ -248,10 +255,16 @@
       doc = await invoke("read_doc", { path });
     } catch (e) {
       toast(String(e));
-      return;
+      return false;
     }
     const changed = state.current !== path;
     state.current = path;
+    if (history && nav.stack[nav.index] !== path) {
+      nav.stack.splice(nav.index + 1); // opening something new drops the forward trail
+      nav.stack.push(path);
+      nav.index = nav.stack.length - 1;
+    }
+    updateNavButtons();
     prefs.set("lastDoc:" + state.root, path);
     els.empty.hidden = true;
     els.content.hidden = false;
@@ -276,7 +289,35 @@
       els.reader.scrollTop = scrollTop;
     }
     scheduleProgress();
+    return true;
   }
+
+  // ---------- back / forward ----------
+  const backBtn = $("nav-back"), forwardBtn = $("nav-forward");
+  function updateNavButtons() {
+    backBtn.disabled = nav.index <= 0;
+    forwardBtn.disabled = nav.index >= nav.stack.length - 1;
+  }
+
+  async function goHistory(delta) {
+    let target = nav.index + delta;
+    while (target >= 0 && target < nav.stack.length) {
+      // History entries open without adding to it; the reader resumes where
+      // you left off in that document.
+      if (await openDoc(nav.stack[target], { history: false })) { nav.index = target; updateNavButtons(); return; }
+      // File is gone: drop the entry and try the next one in that direction.
+      nav.stack.splice(target, 1);
+      if (delta < 0) { target--; nav.index--; }
+    }
+    updateNavButtons();
+  }
+  backBtn.addEventListener("click", () => goHistory(-1));
+  forwardBtn.addEventListener("click", () => goHistory(1));
+  // Mouse back/forward buttons.
+  window.addEventListener("mouseup", (e) => {
+    if (e.button === 3) { e.preventDefault(); goHistory(-1); }
+    else if (e.button === 4) { e.preventDefault(); goHistory(1); }
+  });
 
   function scrollToAnchor(id) {
     const target = document.getElementById(id) || document.getElementById(decodeURIComponent(id));
@@ -459,12 +500,26 @@
     if (/^(https?:|mailto:|tel:)/i.test(href)) { opener.openUrl(href).catch((err) => toast(String(err))); return; }
     if (/^[a-z][a-z0-9+.-]*:/i.test(href)) return; // other schemes: ignore
 
-    const [pathPart, anchor] = href.split("#");
-    const target = resolvePath(dirname(state.current || state.root), decodeURIComponent(pathPart));
+    const hashAt = href.indexOf("#");
+    const anchor = hashAt === -1 ? null : href.slice(hashAt + 1);
+    let pathPart = (hashAt === -1 ? href : href.slice(0, hashAt)).split("?")[0];
+    try { pathPart = decodeURIComponent(pathPart); } catch { /* keep it as written */ }
+    if (!pathPart) return;
+    // Editor-style "file.md:42" / "file.cs:42:7" suffix: strip it, keep the line.
+    let line = null;
+    const lineSuffix = /^(.*?):(\d+)(?::\d+)?$/.exec(pathPart);
+    if (lineSuffix) { pathPart = lineSuffix[1]; line = +lineSuffix[2]; }
+    const target = resolvePath(dirname(state.current || state.root), pathPart);
     if (isMarkdown(target)) {
-      openDoc(target, { anchor: anchor || null });
+      if (state.root && target !== state.root && !target.startsWith(state.root + "/")) {
+        toast("That link points outside the open folder");
+        return;
+      }
+      openDoc(target, { anchor: anchor || null, line });
     } else {
-      opener.openPath(target).catch((err) => toast(String(err)));
+      // Not Markdown (source files, images, …): show it in Finder rather than
+      // launching it, which is safer and needs no broad open permission.
+      opener.revealItemInDir(target).catch(() => toast("Can't find " + basename(target)));
     }
   });
 
@@ -803,6 +858,8 @@
     else if (mod && (e.key === "=" || e.key === "+")) { e.preventDefault(); setZoom(getZoom() + 0.1); }
     else if (mod && e.key === "-") { e.preventDefault(); setZoom(getZoom() - 0.1); }
     else if (mod && e.key === "0") { e.preventDefault(); setZoom(1); }
+    else if (mod && e.key === "[") { e.preventDefault(); goHistory(-1); }
+    else if (mod && e.key === "]") { e.preventDefault(); goHistory(1); }
     else if (e.altKey && e.key === "ArrowDown") { e.preventDefault(); stepDoc(1); }
     else if (e.altKey && e.key === "ArrowUp") { e.preventDefault(); stepDoc(-1); }
     else if (mod && e.key.toLowerCase() === "r") { e.preventDefault(); if (state.current) openDoc(state.current, { keepScroll: true }); refreshTree(); }
@@ -836,6 +893,7 @@
       toast(dirname(moved) === dirname(oldPath)
         ? `Renamed to ${basename(moved)}`
         : `Moved to ${basename(moved)}`);
+      nav.stack = nav.stack.map((p) => (p === oldPath ? moved : p));
       await openDoc(moved);
       rememberScroll(oldPath, 0);
     } catch (e) {
