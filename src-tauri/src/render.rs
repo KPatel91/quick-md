@@ -25,10 +25,14 @@ const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'(')
     .remove(b')');
 
+/// WebView2 can't load custom schemes directly, so Tauri serves them over a
+/// reserved http host there.
+const ASSET_ORIGIN: &str = if cfg!(windows) { "http://asset.localhost" } else { "asset://localhost" };
+
 /// Convert an absolute file path into the URL Tauri's asset protocol accepts.
 pub fn asset_url(path: &Path) -> String {
     let s = path.to_string_lossy();
-    format!("asset://localhost/{}", utf8_percent_encode(&s, URI_COMPONENT))
+    format!("{ASSET_ORIGIN}/{}", utf8_percent_encode(&s, URI_COMPONENT))
 }
 
 fn is_external(url: &str) -> bool {
@@ -246,8 +250,10 @@ mod tests {
     #[test]
     fn relative_images_become_asset_urls() {
         let html = to_html("![pic](img/a%20b.png)\n![up](../x.png)\n![web](https://e.com/i.png)", Path::new("/docs/sub"));
-        assert!(html.contains("src=\"asset://localhost/%2Fdocs%2Fsub%2Fimg%2Fa%20b.png\""), "{html}");
-        assert!(html.contains("src=\"asset://localhost/%2Fdocs%2Fx.png\""), "{html}");
+        let sep = if cfg!(windows) { "%5C" } else { "%2F" };
+        let src = |parts: &[&str]| format!("src=\"{ASSET_ORIGIN}/{sep}{}\"", parts.join(sep));
+        assert!(html.contains(&src(&["docs", "sub", "img", "a%20b.png"])), "{html}");
+        assert!(html.contains(&src(&["docs", "x.png"])), "{html}");
         assert!(html.contains("src=\"https://e.com/i.png\""), "{html}");
     }
 

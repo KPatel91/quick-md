@@ -1,13 +1,13 @@
 # Quick MD
 
-A fast, minimalist Markdown reader for macOS. Point it at a folder and read.
+A fast, minimalist Markdown reader for macOS and Windows. Point it at a folder and read.
 
-- **Tiny and quick.** Rust backend, the system WebKit for rendering, no bundled browser. The app is a few megabytes and opens instantly.
+- **Tiny and quick.** Rust backend, the system web view for rendering, no bundled browser. The app is a few megabytes and opens instantly.
 - **Reads, doesn't edit.** No toolbar, no modes. Just your notes, typeset.
 - **Folder-aware.** A collapsible sidebar lists every `.md` file in the folder tree. Files update live when they change on disk.
 - **Rename-aware.** Rename or move the file you're reading and the app follows it to its new name and location.
 - **Open Recent.** File → Open Recent remembers your last ten folders.
-- **Right-click in the sidebar** to reveal any file or folder in Finder.
+- **Right-click in the sidebar** to reveal any file or folder in Finder or File Explorer.
 - **Sortable sidebar.** Toggle the sidebar between name order and newest-modified first. Folders always stay on top.
 - **Folder search.** ⌘F searches every file in the folder. The results open with a count of matches and files; pick a hit and it opens the file at that exact line with the match highlighted. The folder listing is cached until something on disk changes, so repeat searches stay fast.
 - **Section bar.** A small bar at the top of the reading column shows where you are: the chain of open headings down to the section currently in view. Click it to expand the document's full outline and jump to any section; ⌘⇧O does the same from the keyboard. Esc or a click elsewhere closes it.
@@ -37,7 +37,25 @@ The built app lands in `src-tauri/target/release/bundle/macos/Quick MD.app`. Dra
 
 No Apple developer account is needed to build and run it on your own Mac. If you share the built app with someone else, they will need to right-click it and choose Open the first time, because it isn't notarised.
 
+### Windows
+
+The Windows version is a portable `Quick MD.exe`: no installer, just unzip and run. The [Windows build](.github/workflows/windows.yml) workflow builds it on GitHub; open a run and download `quick-md-windows-portable` from its artifacts. To build it on a Windows PC instead, install Rust, Node and the Visual Studio C++ build tools, then:
+
+```bash
+npm ci
+npm run build -- --no-bundle
+```
+
+That leaves `quick-md.exe` in `src-tauri/target/release`.
+
+- It needs the WebView2 runtime, which comes with Windows 11 and most Windows 10 PCs.
+- It isn't signed, so SmartScreen may warn the first time. Choose More info, then Run anyway.
+- To open `.md` files with it, use Open with in File Explorer and pick the exe.
+- The recent folders list and preferences are kept in your Windows profile, not beside the exe.
+
 ## Using it
+
+On Windows, use Ctrl for ⌘, Shift for ⇧ and Alt for ⌥.
 
 | Action | Shortcut |
 |---|---|

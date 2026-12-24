@@ -1,7 +1,7 @@
 use crate::{menu, recents, render, tree, watcher, AppState};
+use file_id::{get_file_id, FileId};
 use serde::Serialize;
 use std::sync::atomic::Ordering;
-use tauri::Emitter;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager, State};
@@ -35,9 +35,9 @@ pub struct Doc {
 #[derive(Clone)]
 pub struct DocMeta {
     pub path: PathBuf,
-    /// Device and inode: a rename or move within a volume keeps both.
-    pub dev: u64,
-    pub ino: u64,
+    /// Volume and file number (device and inode on macOS, file index on
+    /// Windows): a rename or move within a volume keeps both.
+    pub id: FileId,
     /// Size and content hash, to confirm a candidate is really the same file.
     pub size: u64,
     pub hash: u64,
@@ -53,10 +53,26 @@ pub fn content_hash(s: &str) -> u64 {
     h
 }
 
+/// Canonicalise `path`. Windows returns `\\?\C:\…` and `\\?\UNC\server\…`,
+/// which Explorer rejects and which don't match the paths the watcher and the
+/// drag-and-drop events report, so those are turned back into the usual form
+/// where that is safe.
+fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+    let abs = dunce::canonicalize(path)?;
+    #[cfg(windows)]
+    if let Some(rest) = abs.to_str().and_then(|s| s.strip_prefix(r"\\?\UNC\")) {
+        // Longer than MAX_PATH: only the verbatim form works.
+        if rest.len() < 250 {
+            return Ok(PathBuf::from(format!(r"\\{rest}")));
+        }
+    }
+    Ok(abs)
+}
+
 /// Set `path` as the active root: scope the asset protocol to it, start
 /// watching it, remember it, and return its tree.
 fn activate(app: &AppHandle, state: &AppState, path: PathBuf) -> Result<Folder, String> {
-    let root = fs::canonicalize(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let root = canonical(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     if !root.is_dir() {
         return Err(format!("{} is not a folder", root.display()));
     }
@@ -78,7 +94,7 @@ fn activate(app: &AppHandle, state: &AppState, path: PathBuf) -> Result<Folder, 
 /// Open a folder, or a Markdown file via its parent folder with the file selected.
 fn open_target(app: &AppHandle, state: &AppState, target: PathBuf) -> Result<Folder, String> {
     if target.is_file() && tree::is_markdown(&target) {
-        let file = fs::canonicalize(&target).map_err(|e| format!("{}: {e}", target.display()))?;
+        let file = canonical(&target).map_err(|e| format!("{}: {e}", target.display()))?;
         let parent = file.parent().ok_or("file has no parent folder")?.to_path_buf();
         let mut folder = activate(app, state, parent)?;
         folder.open_file = Some(file);
@@ -95,6 +111,7 @@ fn open_target(app: &AppHandle, state: &AppState, target: PathBuf) -> Result<Fol
 /// result for `startup` to pick up.
 #[cfg(target_os = "macos")]
 pub fn handle_opened(app: &AppHandle, urls: Vec<tauri::Url>) {
+    use tauri::Emitter;
     let state = app.state::<AppState>();
     let Some(path) = urls.iter().find_map(|u| u.to_file_path().ok()) else { return };
     match open_target(app, &state, path) {
@@ -148,16 +165,19 @@ pub fn get_tree(state: State<'_, AppState>) -> Result<Vec<tree::Node>, String> {
 #[tauri::command]
 pub fn read_doc(state: State<'_, AppState>, path: PathBuf) -> Result<Doc, String> {
     let root = state.root.lock().unwrap().clone().ok_or("no folder open")?;
-    let abs = fs::canonicalize(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if !abs.starts_with(&root) {
+    let abs = canonical(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    // Compared in the raw canonical form: `canonical` may shorten one of the
+    // two and not the other when a path is very long.
+    let raw = |p: &Path| fs::canonicalize(p).map_err(|e| format!("{}: {e}", p.display()));
+    if !raw(&abs)?.starts_with(raw(&root)?) {
         return Err("path is outside the open folder".into());
     }
     let source = fs::read_to_string(&abs).map_err(|e| e.to_string())?;
 
     // Remember the file's identity so it can be found again if it is renamed
     // or moved (see `find_renamed`).
-    if let Ok(meta) = fs::metadata(&abs) {
-        *state.doc_meta.lock().unwrap() = Some(doc_meta(&abs, &meta, &source));
+    if let Ok(meta) = doc_meta(&abs, &source) {
+        *state.doc_meta.lock().unwrap() = Some(meta);
     }
 
     let dir = abs.parent().unwrap_or(&root);
@@ -171,15 +191,13 @@ const MAX_HITS: usize = 400;
 const MAX_HITS_PER_FILE: usize = 40;
 const SNIPPET_LEN: usize = 160;
 
-fn doc_meta(path: &Path, meta: &fs::Metadata, source: &str) -> DocMeta {
-    use std::os::unix::fs::MetadataExt;
-    DocMeta {
+fn doc_meta(path: &Path, source: &str) -> std::io::Result<DocMeta> {
+    Ok(DocMeta {
         path: path.to_path_buf(),
-        dev: meta.dev(),
-        ino: meta.ino(),
-        size: meta.len(),
+        id: get_file_id(path)?,
+        size: fs::metadata(path)?.len(),
         hash: content_hash(source),
-    }
+    })
 }
 
 /// The open folder's tree, walked once and reused until the watcher reports a
@@ -251,22 +269,21 @@ fn snippet(line: &str, byte_pos: usize, needle_len: usize) -> String {
 }
 
 /// Find where a vanished document went, if it was renamed or moved: the file
-/// in the tree with the same device and inode as the one last read. A rename
-/// or move within a volume keeps the inode, so this is exact and costs one
-/// metadata call per file; a deleted file is never confused with a copy of it.
+/// in the tree with the same file ID as the one last read. A rename or move
+/// within a volume keeps the ID, so this is exact and costs a metadata call
+/// per file; a deleted file is never confused with a copy of it.
 ///
-/// Inode numbers can be reused after a delete, so a match is confirmed against
-/// size and content. Hard links give one inode several paths; that is
+/// File IDs can be reused after a delete, so a match is confirmed against
+/// size and content. Hard links give one ID several paths; that is
 /// inconclusive, so nothing is reported.
 fn find_successor(expected: &DocMeta, files: &[PathBuf]) -> Option<PathBuf> {
-    use std::os::unix::fs::MetadataExt;
     let mut found: Option<PathBuf> = None;
     for file in files {
         if *file == expected.path {
             continue;
         }
         let Ok(meta) = fs::metadata(file) else { continue };
-        if meta.dev() != expected.dev || meta.ino() != expected.ino || meta.len() != expected.size {
+        if meta.len() != expected.size || get_file_id(file).ok().as_ref() != Some(&expected.id) {
             continue;
         }
         let Ok(source) = fs::read_to_string(file) else { continue };
@@ -314,6 +331,15 @@ mod tests {
         let v = serde_json::to_value(&folder).unwrap();
         assert_eq!(v["openFile"], "/r/a.md");
         assert!(v.get("open_file").is_none());
+    }
+
+    #[test]
+    fn canonical_paths_have_no_verbatim_prefix() {
+        let dir = tmp_dir("canonical");
+        write(dir.join("a.md"), "x").unwrap();
+        let file = canonical(&dir.join("a.md")).unwrap();
+        assert!(!file.to_string_lossy().starts_with(r"\\?\"), "{}", file.display());
+        assert!(file.starts_with(canonical(&dir).unwrap()));
     }
 
     #[test]
@@ -383,8 +409,7 @@ mod tests {
     }
 
     fn meta_of(path: &PathBuf) -> DocMeta {
-        let meta = fs::metadata(path).unwrap();
         let source = fs::read_to_string(path).unwrap();
-        doc_meta(path, &meta, &source)
+        doc_meta(path, &source).unwrap()
     }
 }

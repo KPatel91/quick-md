@@ -1,0 +1,14 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "windows": [
+      {
+        "title": "Quick MD",
+        "width": 1100,
+        "height": 760,
+        "minWidth": 600,
+        "minHeight": 400
+      }
+    ]
+  }
+}

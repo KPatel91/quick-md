@@ -5,6 +5,7 @@
   const win = window.__TAURI__.window.getCurrentWindow();
 
   const $ = (id) => document.getElementById(id);
+  const isWindows = /Windows/.test(navigator.userAgent);
   const els = {
     body: document.body,
     tree: $("tree"),
@@ -44,19 +45,39 @@
   };
 
   // ---------- helpers ----------
-  const dirname = (p) => p.slice(0, Math.max(0, p.lastIndexOf("/")));
-  const basename = (p) => p.slice(p.lastIndexOf("/") + 1);
+  // Paths stay in the platform's own form throughout, so they compare equal to
+  // the ones Rust sends.
+  const SEP = isWindows ? "\\" : "/";
+  const basename = (p) => p.slice(p.lastIndexOf(SEP) + 1);
+  function dirname(p) {
+    const dir = p.slice(0, Math.max(0, p.lastIndexOf(SEP)));
+    return isWindows && /^[a-z]:$/i.test(dir) ? dir + SEP : dir; // "C:" alone isn't the drive's root
+  }
+  // `dir` with exactly one trailing separator (a drive root already has one).
+  const asPrefix = (dir) => (dir.endsWith(SEP) ? dir : dir + SEP);
+  const isInside = (p, dir) => p.startsWith(asPrefix(dir));
   const isMarkdown = (p) => /\.(md|markdown|mdown|mkd)$/i.test(p);
 
+  // Resolve a link written in a document. On Windows either slash separates,
+  // and the drive or \\server\share part is kept aside so ".." can't remove it.
   function resolvePath(base, rel) {
-    const parts = (rel.startsWith("/") ? rel : base + "/" + rel).split("/");
+    let volume = "";
+    const rooted = isWindows ? /^[/\\]/.test(rel) : rel.startsWith("/");
+    let path = rooted ? rel : base + SEP + rel;
+    if (isWindows) {
+      const VOLUME = /^(?:[a-z]:|\\\\[^\\]+\\[^\\]+)/i;
+      if (/^[a-z]:[/\\]/i.test(rel)) path = rel;
+      volume = (VOLUME.exec(path) || VOLUME.exec(base) || [""])[0];
+      if (path.startsWith(volume)) path = path.slice(volume.length);
+    }
+    const parts = path.split(isWindows ? /[/\\]/ : "/");
     const out = [];
     for (const part of parts) {
       if (part === "" || part === ".") continue;
       if (part === "..") out.pop();
       else out.push(part);
     }
-    return "/" + out.join("/");
+    return volume + SEP + out.join(SEP);
   }
 
   let toastTimer;
@@ -498,7 +519,8 @@
 
     if (href.startsWith("#")) { scrollToAnchor(href.slice(1)); return; }
     if (/^(https?:|mailto:|tel:)/i.test(href)) { opener.openUrl(href).catch((err) => toast(String(err))); return; }
-    if (/^[a-z][a-z0-9+.-]*:/i.test(href)) return; // other schemes: ignore
+    const isDrivePath = isWindows && /^[a-z]:(?:[/\\]|%5C)/i.test(href);
+    if (!isDrivePath && /^[a-z][a-z0-9+.-]*:/i.test(href)) return; // other schemes: ignore
 
     const hashAt = href.indexOf("#");
     const anchor = hashAt === -1 ? null : href.slice(hashAt + 1);
@@ -511,13 +533,13 @@
     if (lineSuffix) { pathPart = lineSuffix[1]; line = +lineSuffix[2]; }
     const target = resolvePath(dirname(state.current || state.root), pathPart);
     if (isMarkdown(target)) {
-      if (state.root && target !== state.root && !target.startsWith(state.root + "/")) {
+      if (state.root && target !== state.root && !isInside(target, state.root)) {
         toast("That link points outside the open folder");
         return;
       }
       openDoc(target, { anchor: anchor || null, line });
     } else {
-      // Not Markdown (source files, images, …): show it in Finder rather than
+      // Not Markdown (source files, images, …): show it in Finder/Explorer rather than
       // launching it, which is safer and needs no broad open permission.
       opener.revealItemInDir(target).catch(() => toast("Can't find " + basename(target)));
     }
@@ -726,7 +748,7 @@
       if (hit.path !== lastFile) {
         const head = document.createElement("div");
         head.className = "sr-file";
-        head.textContent = hit.path.startsWith(state.root + "/") ? hit.path.slice(state.root.length + 1) : hit.path;
+        head.textContent = isInside(hit.path, state.root) ? hit.path.slice(asPrefix(state.root).length) : hit.path;
         box.appendChild(head);
         lastFile = hit.path;
       }
@@ -883,7 +905,8 @@
 
   // ---------- keyboard ----------
   window.addEventListener("keydown", (e) => {
-    const mod = e.metaKey;
+    // AltGr arrives as Ctrl+Alt on Windows; it types characters such as "[".
+    const mod = isWindows ? e.ctrlKey && !e.altKey : e.metaKey;
     if (mod && e.key.toLowerCase() === "f") { e.preventDefault(); openSearch(); }
     else if (e.key === "Escape") {
       if (outlineOpen) { closeOutline(); }
@@ -974,9 +997,21 @@
       setFolder(folder);
       // Rust canonicalised the root, so address the file under it: the tree,
       // read_doc and rename recovery all use that form of the path.
-      if (isMarkdown(p)) await openDoc(folder.root + "/" + basename(p)); else await openInitialDoc();
+      if (isMarkdown(p)) await openDoc(asPrefix(folder.root) + basename(p)); else await openInitialDoc();
     } catch (e) { toast(String(e)); }
   });
+
+  // ---------- Windows look and labels ----------
+  if (isWindows) {
+    document.documentElement.classList.add("windows");
+    // Windows draws its own title bar, so ours is only a row of buttons.
+    for (const el of document.querySelectorAll("[data-tauri-drag-region]")) el.removeAttribute("data-tauri-drag-region");
+    const keys = (s) => s.replace("⌘", "Ctrl+").replace("⇧", "Shift+");
+    for (const el of document.querySelectorAll(".tb-btn")) el.title = keys(el.title);
+    const hint = document.querySelector("#empty .hint");
+    hint.textContent = keys(hint.textContent);
+    $("ctx-reveal").textContent = "Show in File Explorer";
+  }
 
   // ---------- startup ----------
   (async () => {

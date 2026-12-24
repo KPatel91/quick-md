@@ -1,7 +1,7 @@
 [package]
 name = "quick-md"
 version = "0.1.0"
-description = "A fast, minimalist Markdown reader for macOS"
+description = "A fast, minimalist Markdown reader for macOS and Windows"
 authors = ["Krish Patel"]
 license = "MIT"
 edition = "2021"
@@ -18,12 +18,16 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["protocol-asset", "macos-private-api"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
-window-vibrancy = "0.8"
 comrak = { version = "0.56", default-features = false, features = ["syntect-fancy"] }
 notify-debouncer-mini = "0.7"
 percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+file-id = "0.2"
+dunce = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+window-vibrancy = "0.8"
 
 [profile.release]
 codegen-units = 1

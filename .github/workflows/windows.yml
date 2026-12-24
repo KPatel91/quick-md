@@ -1,0 +1,49 @@
+name: Windows build
+
+on:
+  push:
+    branches: [main, "windows-*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked
+        working-directory: src-tauri
+
+  portable:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      # The Tauri CLI links the C++ runtime statically, so the exe stands alone.
+      - run: npm run build -- --no-bundle -- --locked
+      - name: Collect the portable exe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory portable | Out-Null
+          Copy-Item src-tauri/target/release/quick-md.exe "portable/Quick MD.exe"
+          Copy-Item LICENSE portable/LICENSE.txt
+      - name: Open the app and check it works
+        run: node scripts/smoke-windows.mjs "portable/Quick MD.exe" smoke
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-screenshots
+          path: smoke
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quick-md-windows-portable
+          path: portable
+          if-no-files-found: error

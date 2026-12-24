@@ -80,6 +80,15 @@
   }
 }
 
+/* Windows: a solid sidebar (there is no vibrancy behind it) and a native title
+   bar, so no room is kept for the traffic lights. */
+:root.windows { --sidebar-bg: #f6f6f8; --titlebar-h: 48px; }
+@media (prefers-color-scheme: dark) {
+  :root.windows { --sidebar-bg: #202022; }
+}
+:root.windows body { font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif; }
+:root.windows .tb-actions, :root.windows body.sidebar-hidden .tb-actions { left: 10px; top: 10px; }
+
 /* ---------- Shell ---------- */
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
