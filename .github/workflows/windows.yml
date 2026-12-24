@@ -13,7 +13,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: cargo test --locked
         working-directory: src-tauri
 
@@ -21,8 +21,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - run: npm ci
@@ -34,16 +34,38 @@ jobs:
           New-Item -ItemType Directory portable | Out-Null
           Copy-Item src-tauri/target/release/quick-md.exe "portable/Quick MD.exe"
           Copy-Item LICENSE portable/LICENSE.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: quick-md-windows-portable
+          path: portable
+          if-no-files-found: error
+
+  smoke:
+    needs: portable
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v8
+        with:
+          name: quick-md-windows-portable
+          path: portable
+      # Runners are elevated, where WebView2 may only take debugging arguments
+      # from machine policy and not from the environment.
+      - name: Allow the test to attach to the web view
+        shell: pwsh
+        run: |
+          $key = "HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
+          New-Item -Path $key -Force | Out-Null
+          Set-ItemProperty -Path $key -Name "Quick MD.exe" -Value "--remote-debugging-port=9333"
       - name: Open the app and check it works
         run: node scripts/smoke-windows.mjs "portable/Quick MD.exe" smoke
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: smoke-screenshots
           path: smoke
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
-        with:
-          name: quick-md-windows-portable
-          path: portable
-          if-no-files-found: error

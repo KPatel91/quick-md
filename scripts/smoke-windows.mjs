@@ -19,6 +19,10 @@ async function until(what, fn, ms = 15000) {
   } while (Date.now() < end);
   throw new Error(`timed out: ${what} (last: ${last})`);
 }
+const powershell = (cmd) => execFileSync("powershell", ["-NoProfile", "-Command", cmd], { encoding: "utf8" });
+const desktopShot = () => powershell(`Add-Type -AssemblyName System.Windows.Forms,System.Drawing;
+  $b=[Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object Drawing.Bitmap $b.Width,$b.Height;
+  [Drawing.Graphics]::FromImage($i).CopyFromScreen(0,0,0,0,$i.Size); $i.Save('${path.join(outDir, "desktop.png")}')`);
 const ok = (what) => console.log("ok  ", what);
 
 if (/VCRUNTIME140|MSVCP140/i.test(fs.readFileSync(exe, "latin1"))) {
@@ -74,9 +78,7 @@ try {
   if (!(await js(`document.getElementById("toggle-sidebar").title`)).includes("Ctrl+Shift+L")) throw new Error("Mac shortcut labels");
   ok("Windows shortcut labels");
   await shot("readme");
-  execFileSync("powershell", ["-NoProfile", "-Command", `Add-Type -AssemblyName System.Windows.Forms,System.Drawing;
-    $b=[Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object Drawing.Bitmap $b.Width,$b.Height;
-    [Drawing.Graphics]::FromImage($i).CopyFromScreen(0,0,0,0,$i.Size); $i.Save('${path.join(outDir, "desktop.png")}')`]);
+  desktopShot();
 
   await js(`[...document.querySelectorAll("#content a")].find((a) => a.getAttribute("href").includes("guides/code.md")).click()`);
   await isOpen("guides\\code.md");
@@ -104,6 +106,11 @@ try {
 } catch (e) {
   failed = true;
   console.error("FAIL", e);
+  try {
+    desktopShot();
+    console.error(powershell(`Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe' OR Name='Quick MD.exe'" |
+      ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }`));
+  } catch (e2) { console.error("no diagnostics:", e2.message); }
 } finally {
   app.kill();
 }
